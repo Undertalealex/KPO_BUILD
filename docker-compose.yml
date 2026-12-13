@@ -1,0 +1,89 @@
+name: build
+
+services:
+  file-storing-service:
+    build:
+      context: .
+      args:
+        SERVICE: file-storing-service
+    image: build/file-storing-service:latest
+    environment:
+      PORT: "8081"
+      DB_URL: "jdbc:h2:file:/data/db/storing;DB_CLOSE_DELAY=-1"
+      STORAGE_DIR: /data/artifacts
+      ANALYSIS_SERVICE_URL: http://file-analysis-service:8082
+      MAX_UPLOAD_MB: "50"
+      PUBLIC_BASE_PATH: /api
+    volumes:
+      - storing-data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8081/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  file-analysis-service:
+    build:
+      context: .
+      args:
+        SERVICE: file-analysis-service
+    image: build/file-analysis-service:latest
+    environment:
+      PORT: "8082"
+      DB_URL: "jdbc:h2:file:/data/db/analysis;DB_CLOSE_DELAY=-1"
+      STORING_SERVICE_URL: http://file-storing-service:8081
+      PUBLIC_BASE_PATH: /api
+    volumes:
+      - analysis-data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8082/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  api-gateway:
+    image: kong:3.9
+    environment:
+      KONG_DATABASE: "off"
+      KONG_DECLARATIVE_CONFIG: /kong/kong.yml
+      KONG_PROXY_LISTEN: "0.0.0.0:8000"
+      KONG_ADMIN_LISTEN: "0.0.0.0:8001"
+      KONG_PROXY_ACCESS_LOG: /dev/stdout
+      KONG_PROXY_ERROR_LOG: /dev/stderr
+      KONG_ADMIN_ACCESS_LOG: /dev/stdout
+      KONG_ADMIN_ERROR_LOG: /dev/stderr
+      KONG_ERROR_DEFAULT_TYPE: application/json
+      KONG_NGINX_WORKER_PROCESSES: "2"
+    volumes:
+      - ./kong:/kong:ro
+    ports:
+      - "8000:8000"   # публичная точка входа
+      - "8001:8001"   # Kong Admin API (чтение маршрутов и сервисов)
+    depends_on:
+      file-storing-service:
+        condition: service_started
+      file-analysis-service:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "kong", "health"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
+  swagger-ui:
+    image: swaggerapi/swagger-ui:latest
+    environment:
+      SWAGGER_JSON: /spec/openapi.yaml
+    volumes:
+      - ./docs/openapi.yaml:/spec/openapi.yaml:ro
+    ports:
+      - "8090:8080"
+    depends_on:
+      - api-gateway
+
+volumes:
+  storing-data:
+  analysis-data:

@@ -1,0 +1,115 @@
+# Kong API Gateway, декларативная конфигурация без базы данных.
+# Каждый публичный маршрут /api/... синхронно перенаправляется в один из двух микросервисов.
+_format_version: "3.0"
+_transform: true
+
+services:
+  # ---------------- Сервис хранения файлов ----------------
+  - name: storing-submissions
+    url: http://file-storing-service:8081/submissions
+    connect_timeout: 3000
+    read_timeout: 60000
+    write_timeout: 60000
+    retries: 0
+    tags: [file-storing-service]
+    routes:
+      - name: submissions
+        paths: [/api/submissions]
+        strip_path: true
+
+  - name: storing-files
+    url: http://file-storing-service:8081/files
+    connect_timeout: 3000
+    retries: 0
+    tags: [file-storing-service]
+    routes:
+      - name: files
+        paths: [/api/files]
+        methods: [GET, OPTIONS]
+        strip_path: true
+
+  - name: storing-health
+    url: http://file-storing-service:8081/health
+    connect_timeout: 3000
+    retries: 0
+    tags: [file-storing-service]
+    routes:
+      - name: storing-health
+        paths: [/api/store/health]
+        strip_path: true
+
+  # ---------------- Сервис анализа файлов ----------------
+  - name: analysis-reports
+    url: http://file-analysis-service:8082/reports
+    connect_timeout: 3000
+    retries: 0
+    tags: [file-analysis-service]
+    routes:
+      - name: reports
+        paths: [/api/reports]
+        methods: [GET, OPTIONS]
+        strip_path: true
+
+  - name: analysis-assignments
+    url: http://file-analysis-service:8082/assignments
+    connect_timeout: 3000
+    retries: 0
+    tags: [file-analysis-service]
+    routes:
+      - name: assignments
+        paths: [/api/assignments]
+        methods: [GET, OPTIONS]
+        strip_path: true
+
+  - name: analysis-health
+    url: http://file-analysis-service:8082/health
+    connect_timeout: 3000
+    retries: 0
+    tags: [file-analysis-service]
+    routes:
+      - name: analysis-health
+        paths: [/api/analysis/health]
+        strip_path: true
+
+plugins:
+  # Разрешает Swagger UI (http://localhost:8090) обращаться к Gateway из браузера.
+  - name: cors
+    config:
+      origins: ["*"]
+      methods: [GET, POST, OPTIONS]
+      headers: [Content-Type, Accept]
+      exposed_headers: [Content-Disposition]
+
+  # Если Gateway не может связаться с микросервисом (контейнер остановлен, аварийно завершён или не отвечает),
+  # Kong формирует 502/503/504. Эта функция заменяет стандартный ответ Kong на понятный JSON
+  # с именем недоступного микросервиса из тегов сервиса Kong.
+  - name: post-function
+    config:
+      header_filter:
+        - |
+          local status = kong.response.get_status()
+          if kong.response.get_source() == "error" and status >= 502 and status <= 504 then
+            local svc = kong.router.get_service()
+            local name = (svc and svc.tags and svc.tags[1]) or "микросервис"
+            local reasons = {
+              [502] = "вернул некорректный ответ или закрыл соединение",
+              [503] = "не запущен (его хост не определяется или нет работоспособного экземпляра)",
+              [504] = "не ответил вовремя (сервис остановлен, запускается или перегружен)",
+            }
+            kong.ctx.plugin.body = string.format(
+              '{"error":"SERVICE_UNAVAILABLE","service":"%s","message":"API Gateway не может связаться с %s: %s. Запрос не обработан, повторите попытку позже.","gatewayStatus":%d}',
+              name, name, reasons[status], status)
+            kong.response.set_header("Content-Type", "application/json; charset=utf-8")
+            kong.response.clear_header("Content-Length")
+          end
+      body_filter:
+        - |
+          local body = kong.ctx.plugin.body
+          if body then
+            if not kong.ctx.plugin.sent then
+              ngx.arg[1] = body
+              kong.ctx.plugin.sent = true
+            else
+              ngx.arg[1] = ""
+            end
+          end

@@ -1,0 +1,12 @@
+# NB: do not use "**/build" here — it would also exclude the source package org/build/...
+build
+buildSrc/build
+buildSrc/.gradle
+file-storing-service/build
+file-analysis-service/build
+**/.gradle
+.idea
+.kotlin
+data
+examples
+docs

@@ -1,0 +1,337 @@
+openapi: 3.0.3
+info:
+  title: Build — API приёма домашних работ и проверки сборки
+  version: 1.0.0
+  description: |
+    Публичный API, доступный через **Kong API Gateway** (`http://localhost:8000`).
+    Каждый путь синхронно направляется в один из двух микросервисов:
+
+    | Путь Gateway              | Микросервис            |
+    |---------------------------|------------------------|
+    | `/api/submissions/**`     | file-storing-service   |
+    | `/api/files/**`           | file-storing-service   |
+    | `/api/store/health`       | file-storing-service   |
+    | `/api/reports/**`         | file-analysis-service  |
+    | `/api/assignments/**`     | file-analysis-service  |
+    | `/api/analysis/health`    | file-analysis-service  |
+
+    Ошибки всегда возвращаются в JSON: `{ "error": CODE, "message": "...", "service": "..." }`.
+    Если микросервис недоступен, Gateway возвращает `502/503` с описанием причины.
+servers:
+  - url: http://localhost:8000
+    description: Kong API Gateway
+tags:
+  - name: Студент
+    description: Отправка работ
+  - name: Преподаватель
+    description: Аналитика и записи
+  - name: Файлы
+  - name: Состояние
+
+paths:
+  /api/submissions:
+    post:
+      tags: [Студент]
+      summary: Отправить работу на проверку
+      description: |
+        Сохраняет файл (артефакт) и запись об отправке, затем синхронно выполняет проверку сборки
+        и возвращает запись вместе с отчётом. Каждая новая отправка того же студента на то же задание
+        становится новой попыткой; в аналитике используется последняя попытка.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [student, assignment, file]
+              properties:
+                student: { type: string, example: Иванов }
+                assignment: { type: string, example: hw-1, description: "латинские буквы, цифры, '.', '_', '-'; регистр не важен" }
+                file: { type: string, format: binary, description: ZIP-архив с проектом }
+      responses:
+        "201":
+          description: Работа сохранена и проанализирована
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SubmitResponse" }
+        "400": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "502":
+          description: Работа сохранена, но сервис анализа файлов вернул ошибку
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SubmissionError" }
+        "503":
+          description: |
+            Либо файл сохранён, но сервис анализа файлов недоступен (ответ содержит `submission`
+            и `retry`), либо недоступен сам сервис хранения файлов (ответ Gateway).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SubmissionError" }
+    get:
+      tags: [Преподаватель]
+      summary: Получить список записей об отправках
+      parameters:
+        - { name: student, in: query, schema: { type: string } }
+        - { name: assignment, in: query, schema: { type: string }, example: hw-1 }
+      responses:
+        "200":
+          description: Записи, сначала новые попытки
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: "#/components/schemas/Submission" } }
+
+  /api/submissions/{submissionId}:
+    get:
+      tags: [Преподаватель]
+      summary: Получить одну запись об отправке
+      parameters: [{ $ref: "#/components/parameters/SubmissionId" }]
+      responses:
+        "200":
+          description: Запись об отправке
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Submission" }
+        "404": { $ref: "#/components/responses/Error" }
+
+  /api/submissions/{submissionId}/analyze:
+    post:
+      tags: [Студент]
+      summary: Повторно проанализировать сохранённую отправку
+      description: Используется, если сервис анализа файлов был недоступен во время отправки.
+      parameters: [{ $ref: "#/components/parameters/SubmissionId" }]
+      responses:
+        "200":
+          description: Анализ выполнен
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SubmitResponse" }
+        "404": { $ref: "#/components/responses/Error" }
+        "503":
+          description: Сервис анализа файлов всё ещё недоступен
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SubmissionError" }
+
+  /api/files/{artifactId}:
+    get:
+      tags: [Файлы]
+      summary: Скачать артефакт
+      parameters:
+        - { name: artifactId, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: Файл артефакта
+          content:
+            application/octet-stream:
+              schema: { type: string, format: binary }
+        "404": { $ref: "#/components/responses/Error" }
+
+  /api/assignments:
+    get:
+      tags: [Преподаватель]
+      summary: Задания с проанализированными отправками
+      responses:
+        "200":
+          description: Список заданий
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: "#/components/schemas/AssignmentSummary" } }
+
+  /api/assignments/{assignment}/report:
+    get:
+      tags: [Преподаватель]
+      summary: Аналитика по заданию
+      description: Статусы проверок последней попытки каждого студента и признак «все приняты».
+      parameters: [{ $ref: "#/components/parameters/Assignment" }]
+      responses:
+        "200":
+          description: Аналитика по заданию
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AssignmentReport" }
+        "404": { $ref: "#/components/responses/Error" }
+
+  /api/assignments/{assignment}/report/view:
+    get:
+      tags: [Преподаватель]
+      summary: Аналитика по заданию в виде HTML-страницы
+      parameters: [{ $ref: "#/components/parameters/Assignment" }]
+      responses:
+        "200":
+          description: HTML-страница
+          content:
+            text/html: { schema: { type: string } }
+
+  /api/assignments/view:
+    get:
+      tags: [Преподаватель]
+      summary: Список заданий в HTML
+      responses:
+        "200":
+          description: HTML-страница
+          content:
+            text/html: { schema: { type: string } }
+
+  /api/reports:
+    get:
+      tags: [Преподаватель]
+      summary: Найти отчёты о сборке
+      parameters:
+        - { name: student, in: query, schema: { type: string } }
+        - { name: assignment, in: query, schema: { type: string } }
+        - { name: submissionId, in: query, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: Отчёты, сначала новые попытки
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: "#/components/schemas/BuildReport" } }
+
+  /api/reports/{reportId}:
+    get:
+      tags: [Преподаватель]
+      summary: Получить отчёт о сборке
+      parameters: [{ $ref: "#/components/parameters/ReportId" }]
+      responses:
+        "200":
+          description: Отчёт о сборке
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BuildReport" }
+        "404": { $ref: "#/components/responses/Error" }
+
+  /api/reports/{reportId}/view:
+    get:
+      tags: [Преподаватель]
+      summary: Карточка отправки и отчёт в HTML со всеми попытками студента
+      parameters: [{ $ref: "#/components/parameters/ReportId" }]
+      responses:
+        "200":
+          description: HTML-страница
+          content:
+            text/html: { schema: { type: string } }
+
+  /api/store/health:
+    get:
+      tags: [Состояние]
+      summary: Состояние сервиса хранения файлов
+      responses:
+        "200": { description: Сервис работает, content: { application/json: { schema: { $ref: "#/components/schemas/Health" } } } }
+        "503": { $ref: "#/components/responses/Error" }
+  /api/analysis/health:
+    get:
+      tags: [Состояние]
+      summary: Состояние сервиса анализа файлов
+      responses:
+        "200": { description: Сервис работает, content: { application/json: { schema: { $ref: "#/components/schemas/Health" } } } }
+        "503": { $ref: "#/components/responses/Error" }
+
+components:
+  parameters:
+    SubmissionId: { name: submissionId, in: path, required: true, schema: { type: string, format: uuid } }
+    ReportId: { name: reportId, in: path, required: true, schema: { type: string, format: uuid } }
+    Assignment: { name: assignment, in: path, required: true, schema: { type: string }, example: hw-1 }
+  responses:
+    Error:
+      description: Ошибка
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+  schemas:
+    Error:
+      type: object
+      properties:
+        error: { type: string, example: NOT_FOUND }
+        message: { type: string }
+        service: { type: string, example: file-storing-service }
+    SubmissionError:
+      allOf:
+        - $ref: "#/components/schemas/Error"
+        - type: object
+          properties:
+            submission: { $ref: "#/components/schemas/Submission" }
+            retry: { type: string, example: "POST /api/submissions/{id}/analyze" }
+    Artifact:
+      type: object
+      properties:
+        artifactId: { type: string, format: uuid }
+        fileName: { type: string, example: hw-1.zip }
+        contentType: { type: string }
+        sizeBytes: { type: integer }
+        sha256: { type: string }
+        downloadUrl: { type: string, example: /api/files/7a1c... }
+    Submission:
+      type: object
+      properties:
+        submissionId: { type: string, format: uuid }
+        student: { type: string }
+        assignment: { type: string }
+        attempt: { type: integer, example: 1 }
+        submittedAt: { type: string, format: date-time }
+        artifact: { $ref: "#/components/schemas/Artifact" }
+        analysisStatus: { type: string, enum: [PENDING, COMPLETED, FAILED] }
+        analysisError: { type: string, nullable: true }
+    Check:
+      type: object
+      properties:
+        name: { type: string, example: Файл gradlew.bat существует }
+        passed: { type: boolean }
+        details: { type: string }
+    BuildReport:
+      type: object
+      properties:
+        reportId: { type: string, format: uuid }
+        submissionId: { type: string, format: uuid }
+        student: { type: string }
+        assignment: { type: string }
+        attempt: { type: integer }
+        submittedAt: { type: string, format: date-time }
+        analyzedAt: { type: string, format: date-time }
+        artifactId: { type: string, format: uuid }
+        fileName: { type: string }
+        fileUrl: { type: string }
+        status: { type: string, enum: [COMPLETED, INVALID_ARCHIVE] }
+        verdict: { type: string, enum: [PASSED, REJECTED] }
+        passed: { type: boolean, description: признак прохождения всех проверок }
+        summary: { type: string, example: "Пройдено проверок: 9/9" }
+        checks: { type: array, items: { $ref: "#/components/schemas/Check" } }
+    SubmitResponse:
+      type: object
+      properties:
+        submission: { $ref: "#/components/schemas/Submission" }
+        report: { $ref: "#/components/schemas/BuildReport" }
+    StudentResult:
+      type: object
+      properties:
+        student: { type: string }
+        attempts: { type: integer }
+        verdict: { type: string, enum: [PASSED, REJECTED] }
+        passed: { type: boolean }
+        failedChecks: { type: array, items: { type: string } }
+        latest: { $ref: "#/components/schemas/BuildReport" }
+    AssignmentReport:
+      type: object
+      properties:
+        assignment: { type: string }
+        generatedAt: { type: string, format: date-time }
+        totalStudents: { type: integer }
+        passedStudents: { type: integer }
+        rejectedStudents: { type: integer }
+        totalSubmissions: { type: integer }
+        allPassed: { type: boolean }
+        students: { type: array, items: { $ref: "#/components/schemas/StudentResult" } }
+    AssignmentSummary:
+      type: object
+      properties:
+        assignment: { type: string }
+        students: { type: integer }
+        submissions: { type: integer }
+        passedStudents: { type: integer }
+        reportUrl: { type: string }
+        viewUrl: { type: string }
+    Health:
+      type: object
+      properties:
+        service: { type: string }
+        status: { type: string, example: UP }
