@@ -1,0 +1,121 @@
+{
+  "info": {
+    "name": "Build — приём домашних работ",
+    "description": "Все публичные API проекта Build через Kong API Gateway.\n\nЗапустите `docker compose up -d --build`, затем выполняйте запросы сверху вниз. Файлы для поля `file` находятся в каталоге `examples/`: hw-good.zip, hw-bad.zip и not-a-zip.txt. В Postman выберите Settings → General → Working directory и укажите корень проекта либо повторно выберите файл на вкладке Body.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "baseUrl", "value": "http://localhost:8000" },
+    { "key": "assignment", "value": "hw-1" },
+    { "key": "submissionId", "value": "" },
+    { "key": "reportId", "value": "" },
+    { "key": "artifactId", "value": "" }
+  ],
+  "item": [
+    {
+      "name": "Состояние",
+      "item": [
+        { "name": "Состояние сервиса хранения файлов", "request": { "method": "GET", "url": "{{baseUrl}}/api/store/health" } },
+        { "name": "Состояние сервиса анализа файлов", "request": { "method": "GET", "url": "{{baseUrl}}/api/analysis/health" } }
+      ]
+    },
+    {
+      "name": "Студент",
+      "item": [
+        {
+          "name": "Отправить работу — все проверки пройдены (Иванов, hw-good.zip)",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('статус 201', () => pm.response.to.have.status(201));",
+            "const b = pm.response.json();",
+            "if (b.submission) { pm.collectionVariables.set('submissionId', b.submission.submissionId); pm.collectionVariables.set('artifactId', b.submission.artifact.artifactId); }",
+            "if (b.report) { pm.collectionVariables.set('reportId', b.report.reportId); pm.test('вердикт PASSED', () => pm.expect(b.report.verdict).to.eql('PASSED')); }"
+          ] } }],
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/api/submissions",
+            "body": { "mode": "formdata", "formdata": [
+              { "key": "student", "value": "Иванов", "type": "text" },
+              { "key": "assignment", "value": "{{assignment}}", "type": "text" },
+              { "key": "file", "type": "file", "src": "examples/hw-good.zip" }
+            ] }
+          }
+        },
+        {
+          "name": "Отправить работу — отклонена (Петров, hw-bad.zip)",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('статус 201', () => pm.response.to.have.status(201));",
+            "pm.test('вердикт REJECTED', () => pm.expect(pm.response.json().report.verdict).to.eql('REJECTED'));"
+          ] } }],
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/api/submissions",
+            "body": { "mode": "formdata", "formdata": [
+              { "key": "student", "value": "Петров", "type": "text" },
+              { "key": "assignment", "value": "{{assignment}}", "type": "text" },
+              { "key": "file", "type": "file", "src": "examples/hw-bad.zip" }
+            ] }
+          }
+        },
+        {
+          "name": "Отправить работу — вторая попытка (Петров, hw-good.zip)",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('попытка 2', () => pm.expect(pm.response.json().submission.attempt).to.eql(2));"
+          ] } }],
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/api/submissions",
+            "body": { "mode": "formdata", "formdata": [
+              { "key": "student", "value": "Петров", "type": "text" },
+              { "key": "assignment", "value": "{{assignment}}", "type": "text" },
+              { "key": "file", "type": "file", "src": "examples/hw-good.zip" }
+            ] }
+          }
+        },
+        {
+          "name": "Отправить работу — не ZIP (Сидоров)",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/api/submissions",
+            "body": { "mode": "formdata", "formdata": [
+              { "key": "student", "value": "Сидоров", "type": "text" },
+              { "key": "assignment", "value": "{{assignment}}", "type": "text" },
+              { "key": "file", "type": "file", "src": "examples/not-a-zip.txt" }
+            ] }
+          }
+        },
+        {
+          "name": "Отправить работу — ошибка валидации (студент не указан)",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('статус 400', () => pm.response.to.have.status(400));"
+          ] } }],
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/api/submissions",
+            "body": { "mode": "formdata", "formdata": [
+              { "key": "assignment", "value": "{{assignment}}", "type": "text" },
+              { "key": "file", "type": "file", "src": "examples/hw-good.zip" }
+            ] }
+          }
+        },
+        {
+          "name": "Повторить анализ отправки",
+          "request": { "method": "POST", "url": "{{baseUrl}}/api/submissions/{{submissionId}}/analyze" }
+        }
+      ]
+    },
+    {
+      "name": "Преподаватель",
+      "item": [
+        { "name": "Аналитика по заданию (JSON)", "request": { "method": "GET", "url": "{{baseUrl}}/api/assignments/{{assignment}}/report" } },
+        { "name": "Аналитика по заданию (HTML-страница)", "request": { "method": "GET", "url": "{{baseUrl}}/api/assignments/{{assignment}}/report/view" } },
+        { "name": "Все задания", "request": { "method": "GET", "url": "{{baseUrl}}/api/assignments" } },
+        { "name": "Записи об отправках по заданию", "request": { "method": "GET", "url": { "raw": "{{baseUrl}}/api/submissions?assignment={{assignment}}", "host": ["{{baseUrl}}"], "path": ["api", "submissions"], "query": [{ "key": "assignment", "value": "{{assignment}}" }] } } },
+        { "name": "Попытки одного студента", "request": { "method": "GET", "url": { "raw": "{{baseUrl}}/api/reports?assignment={{assignment}}&student=Петров", "host": ["{{baseUrl}}"], "path": ["api", "reports"], "query": [{ "key": "assignment", "value": "{{assignment}}" }, { "key": "student", "value": "Петров" }] } } },
+        { "name": "Одна запись об отправке", "request": { "method": "GET", "url": "{{baseUrl}}/api/submissions/{{submissionId}}" } },
+        { "name": "Один отчёт о сборке", "request": { "method": "GET", "url": "{{baseUrl}}/api/reports/{{reportId}}" } },
+        { "name": "Карточка отправки (HTML-страница)", "request": { "method": "GET", "url": "{{baseUrl}}/api/reports/{{reportId}}/view" } },
+        { "name": "Скачать артефакт", "request": { "method": "GET", "url": "{{baseUrl}}/api/files/{{artifactId}}" } }
+      ]
+    }
+  ]
+}
